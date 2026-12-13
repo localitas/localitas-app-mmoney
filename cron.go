@@ -10,6 +10,8 @@ var cronSpec = client.CronSpec{
 	Jobs: []client.CronJob{
 		{
 			ID:          "cron:mmoney:sync",
+			Name:        "sync-accounts",
+			Tags:        []string{"sync"},
 			Path:        "/api/sync",
 			Method:      "POST",
 			Schedule:    "*/10 * * * *",
