@@ -248,7 +248,7 @@ func (h *handler) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 // handleSync syncs the requesting user's own Monarch login.
 func (h *handler) handleSync(w http.ResponseWriter, r *http.Request) {
 	user := client.TokenInfo{UserID: client.GetUserID(r.Context()), Email: client.GetEmail(r.Context()), Name: client.GetName(r.Context())}
-	if err := h.app.RunSync(r.Context(), user); err != nil {
+	if err := h.app.RunSync(AsUser(r.Context(), client.TokenFromRequest(r)), user); err != nil {
 		if errors.Is(err, ErrNotConfigured) {
 			writeErr(w, r, http.StatusBadRequest, "sync not configured: %v", err)
 			return
@@ -274,7 +274,7 @@ func (h *handler) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := work(r.Context())
+	result, err := work(client.JobContext(r))
 	if err != nil {
 		writeErr(w, r, http.StatusInternalServerError, "sync failed: %v", err)
 		return

@@ -62,6 +62,37 @@ type standInCore struct {
 	// forUser lists "user:permission" for every token core minted for the
 	// app's background work.
 	forUser []string
+	// asked lists "<route>:<who>" for each call to the people list and to
+	// for-user: who is "app" for the app's own token, "job" for a job's.
+	asked []string
+}
+
+// asker is who a call to core comes from: the app as itself, or one of its
+// jobs, by the token core minted for the job's try; "" for anyone else,
+// whom core refuses here.
+func asker(r *http.Request) string {
+	token := client.TokenFromRequest(r)
+	if token == testAPIToken {
+		return "app"
+	}
+	if claims, err := client.ParseBearerToken(token); err == nil && claims.Try != "" {
+		return "job"
+	}
+	return ""
+}
+
+func (c *standInCore) noteAsked(route, who string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asked = append(c.asked, route+":"+who)
+}
+
+func (c *standInCore) askedOf() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := slices.Clone(c.asked)
+	slices.Sort(out)
+	return out
 }
 
 func newStandInCore(t *testing.T, owners map[string]string, users ...string) *standInCore {
@@ -72,21 +103,26 @@ func newStandInCore(t *testing.T, owners map[string]string, users ...string) *st
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/users", func(w http.ResponseWriter, r *http.Request) {
-		if client.TokenFromRequest(r) != testAPIToken {
+		who := asker(r)
+		if who == "" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		c.noteAsked("users", who)
 		json.NewEncoder(w).Encode(struct {
 			Users []client.UserSummary `json:"users"`
 		}{c.users})
 	})
-	// Core mints a user's token only for its own system token, capped at
-	// write; the app cannot sign one itself.
+	// Core mints a user's token only for the app's token or its job's (a
+	// role decides how much), capped at write; the app cannot sign one
+	// itself.
 	mux.HandleFunc("POST /api/auth/identity/for-user", func(w http.ResponseWriter, r *http.Request) {
-		if client.TokenFromRequest(r) != testAPIToken {
-			http.Error(w, "only core's system token may mint a token for another user", http.StatusForbidden)
+		who := asker(r)
+		if who == "" {
+			http.Error(w, "only the app, or its job, may ask for a token for another user", http.StatusForbidden)
 			return
 		}
+		c.noteAsked("for-user", who)
 		var req struct {
 			UserID     string `json:"user_id"`
 			Permission string `json:"permission"`
@@ -304,6 +340,42 @@ func TestMoney_ScheduledSyncRunsForEachConfiguredUser(t *testing.T) {
 	}
 	if h := history(carol); len(h) != 0 {
 		t.Fatalf("carol never configured a credential but has sync history %+v", h)
+	}
+}
+
+// Core's scheduled sync carries its job's token: the sync lists the
+// people and asks for each one's token with it, so what the job's role
+// gives is what the sync does; the app's own token is not used.
+func TestMoney_TheScheduledSyncActsWithItsJobsToken(t *testing.T) {
+	core := newStandInCore(t, map[string]string{"cred-a": "alice"}, "alice")
+	mux := newMoneyApp(core, openMigratedDB(t, ""))
+	want(t, setCredential(mux, identity("alice", "write"), "cred-a"), http.StatusOK, "alice configures")
+
+	job := signer.Token(client.TokenInfo{System: true, Permission: "admin", Job: "sync-all", Run: "r1", Try: "r1/sync/1"})
+	want(t, call(mux, "POST", "/api/sync", job, "{}"), http.StatusOK, "core's scheduled sync")
+	if got, wantAsked := core.askedOf(), []string{"for-user:job", "users:job"}; !slices.Equal(got, wantAsked) {
+		t.Fatalf("the scheduled sync asked core %v, want with its job's token only: %v", got, wantAsked)
+	}
+	if got := core.reads(); !slices.Equal(got, []string{"alice:cred-a"}) {
+		t.Fatalf("the scheduled sync read %v, want alice's credential as alice", got)
+	}
+}
+
+// A sync a user starts reads their credential with their own identity,
+// which core forwarded with their request: core mints nobody a token for
+// it.
+func TestMoney_ASyncAUserStartsReadsTheirCredentialAsThem(t *testing.T) {
+	core := newStandInCore(t, map[string]string{"cred-a": "alice"}, "alice")
+	mux := newMoneyApp(core, openMigratedDB(t, ""))
+	alice := identity("alice", "write")
+	want(t, setCredential(mux, alice, "cred-a"), http.StatusOK, "alice configures")
+
+	call(mux, "POST", "/api/sync", alice, "{}")
+	if got := core.reads(); !slices.Equal(got, []string{"alice:cred-a"}) {
+		t.Fatalf("alice's sync read %v, want her credential as her", got)
+	}
+	if got := core.mintedForUsers(); len(got) != 0 {
+		t.Fatalf("alice's own sync had core mint %v, want no token minted", got)
 	}
 }
 
