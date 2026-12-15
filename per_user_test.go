@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -18,33 +16,13 @@ import (
 
 const userIDMigration = "20261018-032240-000-mmoney_user_id.sql"
 
-// openMigratedDB is a fresh mmoney database with every migration applied
-// in order, except the one named skip.
-func openMigratedDB(t *testing.T, skip string) *sql.DB {
+// openMigratedDB is a fresh mmoney database with the migrations before the
+// one named to applied in order; every migration when to is "".
+func openMigratedDB(t *testing.T, to string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "mmoney.sqlitedb")+"?_synchronous=OFF&_journal_mode=MEMORY")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	files, _ := filepath.Glob("_migrations/*.sql")
-	for _, f := range files {
-		if filepath.Base(f) != skip {
-			execFile(t, db, f)
-		}
-	}
+	db := openCoreSQLite(t)
+	migrateBetween(t, db, "", to)
 	return db
-}
-
-func execFile(t *testing.T, db *sql.DB, path string) {
-	t.Helper()
-	sqlText, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(sqlText)); err != nil {
-		t.Fatalf("%s: %v", path, err)
-	}
 }
 
 // standInCore answers the calls mmoney makes to core: the user directory,
@@ -458,7 +436,7 @@ func TestMoney_LegacyDataGoesToTheFirstAdminOnce(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	execFile(t, db, filepath.Join("_migrations", userIDMigration))
+	migrateBetween(t, db, userIDMigration, "")
 	accounts := func(mux *http.ServeMux, token string) int {
 		var resp struct {
 			Accounts []LocalAccount `json:"accounts"`
