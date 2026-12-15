@@ -38,15 +38,35 @@ type monarchSession struct {
 // one credential read.
 const identityTTL = 2 * time.Minute
 
-// identityToken asks core, with the app's system token, for a short-lived
-// read token for user. The vault serves a credential's secrets only to the
-// users it is shared with, so a sync reads each user's credential as that
-// user, not as the app; the app cannot sign such a token itself.
+// core is the client the app's work at ctx calls core with: the job's own
+// token when ctx is a job's (client.ForJob), so the job's role is what it
+// gets, else the app's.
+func (a *App) core(ctx context.Context) *client.Client {
+	return a.client.WithHTTPClient(a.httpClient).WithToken(a.token).ForJob(ctx)
+}
+
+type asUserKey struct{}
+
+// AsUser is ctx of a sync the user started: their identity, which core
+// forwarded with their request, reads their credential.
+func AsUser(ctx context.Context, identity string) context.Context {
+	return context.WithValue(ctx, asUserKey{}, identity)
+}
+
+// identityToken is the token the sync reads user's credential with: the
+// user's own identity when they started the sync (AsUser), else a short-
+// lived read token core mints for them on the job's request. The vault
+// serves a credential's secrets only to the users it is shared with, so a
+// sync reads each user's credential as that user, not as the app; the app
+// cannot sign such a token itself.
 func (a *App) identityToken(ctx context.Context, user client.TokenInfo) (string, error) {
+	if own, ok := ctx.Value(asUserKey{}).(string); ok && own != "" {
+		return own, nil
+	}
 	if a.token == "" {
 		return "", errors.New("no API token to ask core for the user's identity with")
 	}
-	token, err := a.client.WithHTTPClient(a.httpClient).WithToken(a.token).IdentityForUser(ctx, user.UserID, client.ScopeRead, identityTTL)
+	token, err := a.core(ctx).IdentityForUser(ctx, user.UserID, client.ScopeRead, identityTTL)
 	if err != nil {
 		return "", fmt.Errorf("identity for %s: %w", user.UserID, err)
 	}
@@ -126,7 +146,7 @@ func (a *App) SyncAllUsers(ctx context.Context) ([]UserSyncResult, error) {
 	if len(userIDs) == 0 {
 		return results, nil
 	}
-	directory, err := a.client.WithHTTPClient(a.httpClient).ListUsers(ctx)
+	directory, err := a.core(ctx).ListUsers(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
