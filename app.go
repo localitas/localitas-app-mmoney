@@ -97,6 +97,7 @@ func (a *App) RegisterRoutes(mux *http.ServeMux) {
 	h := &handler{app: a}
 
 	mux.HandleFunc("GET /{$}", a.handleIndex)
+	mux.Handle("GET /static/", staticFiles)
 	mux.HandleFunc("GET /swagger.json", HandleSwagger)
 	mux.HandleFunc("GET /help.md", handleHelpMarkdown)
 	// Each user syncs their own Monarch login and sees only what it synced:
